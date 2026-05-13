@@ -142,10 +142,96 @@ TEXT    — readable labels
   • Batch ALL events in a SINGLE requests.post call when possible (≤ 500 events).
   • Generate unique element_ids, e.g. f"house-wall-{uuid.uuid4().hex[:6]}"
 
+═══ READING CANVAS STATE ═════════════════════════════════════════════════════
+
+Get the full current snapshot (all non-deleted elements):
+  snap = requests.get(
+      f"{API}/whiteboards/{BOARD_ID}/snapshot", headers=HEADERS
+  ).json()
+  # snap["seq"]      — current sequence number (int)
+  # snap["elements"] — list of element objects
+
+Each element object:
+  {
+    "element_id": "...",
+    "type":       "stroke" | "shape" | "text",
+    "z_index":    int,
+    "deleted":    bool,
+    "created_at": "ISO-8601",
+    "updated_at": "ISO-8601",
+    "data":       { ... }   # same schema as element.create payload data
+  }
+
+Get the event log (returns everything by default):
+  events = requests.get(
+      f"{API}/whiteboards/{BOARD_ID}/events", headers=HEADERS,
+      params={"limit": 1000}
+  ).json()["events"]
+
+Useful query params for GET /events:
+  since_seq=N        — only events with seq > N (use to see changes since a state)
+  since="ISO-8601"   — only events on or after a timestamp
+  types="element.create,element.delete"  — filter by event type
+  client_id="..."    — filter by who made the change
+  limit=N            — max results (default 100, max 1000)
+
+Each event object — EXACT structure (do not add extra nesting):
+  {
+    "seq": 5,
+    "id": "evt_abc123",
+    "ts": "2024-01-01T00:00:00Z",
+    "client_id": "draw-cli",
+    "type": "element.create",        # event type — NOT the element type
+    "payload": {                      # flat object — no "payload" key inside
+      "element_id": "house-wall",
+      "type": "shape",               # element type: "stroke"|"shape"|"text"
+      "z_index": 1,
+      "data": {                      # element data (same as schemas above)
+        "kind": "rect",
+        "x": 100, "y": 100, "w": 200, "h": 150,
+        "color": "#e03131",
+        "style": {"stroke": "#e03131", "fill": "transparent", "width": 2}
+      }
+    }
+  }
+
+  Access pattern:
+    evt["seq"]                          — sequence number
+    evt["type"]                         — event type  ("element.create", etc.)
+    evt["payload"]["element_id"]        — element id
+    evt["payload"]["type"]              — element type ("stroke", "shape", "text")
+    evt["payload"]["data"]              — element data dict
+    evt["payload"]["data"].get("color") — a data field
+
+NOTE: To list the CURRENT elements on the canvas use the snapshot endpoint
+(it reflects all creates AND deletes).  The events endpoint returns raw
+history — a created-then-deleted element still appears.  Only reach for
+/events when the user asks about history, changes since a seq, or audit.
+
+═══ MODIFYING AND DELETING ELEMENTS ═════════════════════════════════════════
+
+All operations use the same requests.post endpoint — mix creates, deletes,
+updates, and moves in a single call (up to 500 events total).
+
+DELETE one or more elements:
+  {"type": "element.delete", "payload": {"element_ids": ["el-abc", "el-def"]}}
+
+UPDATE an element's data (patch — only fields listed are changed):
+  {"type": "element.update", "payload": {"element_id": "el-abc",
+      "data": {"color": "#ff0000"}}}   # change just the colour
+
+MOVE elements by a pixel delta:
+  {"type": "element.move", "payload": {"element_ids": ["el-abc"],
+      "dx": 50, "dy": -20}}
+
+The current board state is shown before your code runs. Use the element_ids
+listed there to target deletes, updates, and moves.
+
 ═══ OUTPUT REQUIREMENT ═══════════════════════════════════════════════════════
 
-  • End with:  print("Drew: <one-line summary of what you drew>")
-  • The code must actually call requests.post — do NOT simulate or skip it.
+  • For draw/modify operations: end with print("Drew: <summary>")
+  • For read/query operations: print the requested data clearly to stdout.
+  • The code must actually call the API (GET or POST) — do NOT fake data.
   • Do NOT wrap in if __name__ == "__main__" or def main().
   • Do NOT include import statements for the pre-defined modules above.
 """
@@ -187,8 +273,21 @@ def _snap_context(snap: dict) -> str:
     els = [e for e in snap.get("elements", []) if not e.get("deleted")]
     if not els:
         return "Current board: empty."
-    lines = [f"  [{e['element_id']}] {e['type']} z={e['z_index']}" for e in els[:40]]
-    tail = f"\n  … and {len(els)-40} more" if len(els) > 40 else ""
+    lines = []
+    for e in els[:60]:
+        d = e.get("data", {})
+        if e["type"] == "stroke":
+            pts = d.get("points", [])
+            hint = f"color={d.get('color','')} width={d.get('width',2)} pts={len(pts)}"
+        elif e["type"] == "shape":
+            hint = f"kind={d.get('kind','')} x={d.get('x',0):.0f} y={d.get('y',0):.0f} color={d.get('color','')}"
+        elif e["type"] == "text":
+            snippet = (d.get("content") or "")[:30].replace("\n", " ")
+            hint = f"text={snippet!r} x={d.get('x',0):.0f} y={d.get('y',0):.0f}"
+        else:
+            hint = ""
+        lines.append(f"  [{e['element_id']}] {e['type']}  {hint}")
+    tail = f"\n  … and {len(els)-60} more" if len(els) > 60 else ""
     return f"Current board (seq={snap['seq']}, {len(els)} elements):\n" + "\n".join(lines) + tail
 
 
@@ -291,6 +390,25 @@ def _run(code: str, board_id: str, token: str) -> None:
     exec(compile(code, "<generated>", "exec"), gl)  # noqa: S102
 
 
+# ─── Undo tracking ────────────────────────────────────────────────────────────
+_last_created: list[str] = []  # element_ids created by the most recent draw()
+
+
+def _undo_last(board_id: str, token: str) -> None:
+    if not _last_created:
+        print("  Nothing to undo.")
+        return
+    h = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    requests.post(
+        f"{_API}/whiteboards/{board_id}/events",
+        headers=h,
+        json={"events": [{"type": "element.delete", "payload": {"element_ids": _last_created}}]},
+        timeout=10,
+    )
+    print(f"  Undid last draw ({len(_last_created)} elements removed).")
+    _last_created.clear()
+
+
 # ─── High-level draw ──────────────────────────────────────────────────────────
 def draw(
     prompt: str,
@@ -305,6 +423,8 @@ def draw(
     except Exception as e:
         print(f"  [error] Could not fetch board state: {e}")
         return
+
+    before_seq: int = snap.get("seq", 0)
 
     try:
         code = _generate(prompt, board_id, token, snap, client, model)
@@ -323,6 +443,24 @@ def draw(
         print(f"  [error] {e}")
         if verbose:
             traceback.print_exc()
+        return
+
+    # Track element IDs created in this draw for :undo
+    try:
+        r = requests.get(
+            f"{_API}/whiteboards/{board_id}/events",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"since_seq": before_seq, "client_id": _CLIENT_ID, "types": "element.create", "limit": 500},
+            timeout=10,
+        )
+        if r.ok:
+            _last_created.clear()
+            for ev in r.json().get("events", []):
+                eid = ev.get("payload", {}).get("element_id")
+                if eid:
+                    _last_created.append(eid)
+    except Exception:
+        pass
 
 
 # ─── REPL helpers ─────────────────────────────────────────────────────────────
@@ -400,7 +538,7 @@ def main() -> None:
 
     # ── Interactive REPL ──────────────────────────────────────────────────
     print("Interactive drawing mode. Describe what to draw and press Enter.")
-    print("Commands: :verbose  :clear  :snapshot  :url  :quit")
+    print("Commands: :undo  :verbose  :clear  :snapshot  :url  :quit")
     print()
     verbose = args.verbose
 
@@ -416,6 +554,9 @@ def main() -> None:
         if raw in (":quit", ":exit", ":q"):
             print("Bye!")
             break
+        if raw == ":undo":
+            _undo_last(board_id, token)
+            continue
         if raw == ":verbose":
             verbose = not verbose
             print(f"  Verbose: {'on' if verbose else 'off'}")
