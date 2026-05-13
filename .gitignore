@@ -1,3 +1,5 @@
 .venv
 .env
 whiteboard.db
+__pycache__
+
