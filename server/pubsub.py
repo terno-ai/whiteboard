@@ -1,0 +1,28 @@
+import asyncio
+from collections import defaultdict
+from typing import Any
+
+
+class PubSub:
+    def __init__(self) -> None:
+        self._subs: defaultdict[str, list[asyncio.Queue]] = defaultdict(list)
+
+    def subscribe(self, whiteboard_id: str) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue()
+        self._subs[whiteboard_id].append(q)
+        return q
+
+    def unsubscribe(self, whiteboard_id: str, q: asyncio.Queue) -> None:
+        try:
+            self._subs[whiteboard_id].remove(q)
+        except ValueError:
+            pass
+        if whiteboard_id in self._subs and not self._subs[whiteboard_id]:
+            del self._subs[whiteboard_id]
+
+    async def publish(self, whiteboard_id: str, message: Any) -> None:
+        for q in list(self._subs.get(whiteboard_id, [])):
+            await q.put(message)
+
+
+pubsub = PubSub()

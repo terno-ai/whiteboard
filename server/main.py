@@ -1,0 +1,58 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from .database import init_db
+from .routers import auth as auth_router
+from .routers import events as ev_router
+from .routers import whiteboards as wb_router
+from .routers import ws as ws_router
+
+_FRONTEND = Path(__file__).parent.parent / "frontend"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await init_db()
+    yield
+
+
+app = FastAPI(
+    title="Whiteboard AI",
+    description="Collaborative drawing tool for humans and AI agents",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+
+@app.exception_handler(HTTPException)
+async def _http_error(request: Request, exc: HTTPException) -> JSONResponse:
+    detail = exc.detail
+    if isinstance(detail, dict) and "code" in detail:
+        content = {"error": detail}
+    else:
+        content = {"error": {"code": str(exc.status_code), "message": str(detail), "details": {}}}
+    return JSONResponse(status_code=exc.status_code, content=content)
+
+
+_PREFIX = "/api/v1"
+app.include_router(auth_router.router, prefix=_PREFIX)
+app.include_router(wb_router.router, prefix=_PREFIX)
+app.include_router(ev_router.router, prefix=_PREFIX)
+app.include_router(ws_router.router, prefix=_PREFIX)
+
+
+app.mount("/static", StaticFiles(directory=_FRONTEND), name="static")
+
+
+@app.get("/health", tags=["meta"])
+async def health() -> dict:
+    return {"status": "ok"}
+
+
+@app.get("/", include_in_schema=False)
+async def serve_ui() -> FileResponse:
+    return FileResponse(_FRONTEND / "index.html")

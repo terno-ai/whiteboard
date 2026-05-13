@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from enum import Enum
+from typing import Annotated, Any, Optional
+
+from pydantic import BaseModel, Field
+
+
+class Visibility(str, Enum):
+    private = "private"
+    public = "public"
+    link_shared = "link-shared"
+
+
+class EventType(str, Enum):
+    element_create = "element.create"
+    element_update = "element.update"
+    element_delete = "element.delete"
+    element_move = "element.move"
+    element_reorder = "element.reorder"
+    canvas_pan = "canvas.pan"
+    canvas_resize = "canvas.resize"
+    whiteboard_update = "whiteboard.update"
+    cursor_move = "cursor.move"
+
+
+# ---------- Whiteboards ----------
+
+class WhiteboardCreate(BaseModel):
+    title: str
+    slug: Optional[str] = None
+    visibility: Visibility = Visibility.private
+    metadata: dict[str, Any] = {}
+
+
+class WhiteboardUpdate(BaseModel):
+    title: Optional[str] = None
+    slug: Optional[str] = None
+    visibility: Optional[Visibility] = None
+    metadata: Optional[dict[str, Any]] = None
+
+
+class WhiteboardOut(BaseModel):
+    id: str
+    slug: str
+    title: str
+    created_at: str
+    updated_at: str
+    owner_id: Optional[str]
+    visibility: str
+    metadata: dict[str, Any]
+
+
+class WhiteboardListOut(BaseModel):
+    data: list[WhiteboardOut]
+    pagination: dict[str, int]
+
+
+# ---------- Events ----------
+
+class EventIn(BaseModel):
+    type: EventType
+    payload: dict[str, Any] = {}
+
+
+class EventsBatchIn(BaseModel):
+    events: Annotated[list[EventIn], Field(max_length=500)]
+
+
+class EventOut(BaseModel):
+    seq: int
+    id: str
+    ts: str
+    client_id: str
+    type: str
+    payload: dict[str, Any]
+
+
+class EventsListOut(BaseModel):
+    whiteboard_id: str
+    events: list[EventOut]
+    next_cursor: Optional[str]
+    has_more: bool
+
+
+class EventAccepted(BaseModel):
+    seq: int
+    id: str
+    client_event_id: Optional[str] = None
+
+
+class EventsBatchOut(BaseModel):
+    accepted: list[EventAccepted]
+
+
+# ---------- Snapshot ----------
+
+class ElementOut(BaseModel):
+    element_id: str
+    type: str
+    created_at: str
+    updated_at: str
+    deleted: bool
+    z_index: int
+    data: dict[str, Any]
+
+
+class SnapshotOut(BaseModel):
+    whiteboard_id: str
+    seq: int
+    snapshot_at: str
+    elements: list[ElementOut]
+
+
+# ---------- Auth ----------
+
+class TokenRequest(BaseModel):
+    client_id: str
+
+
+class TokenOut(BaseModel):
+    token: str
+    client_id: str

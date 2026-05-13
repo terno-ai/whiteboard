@@ -1,0 +1,18 @@
+Write and saved detailed technical specs for this:
+
+Whiteboard is a tool that people and AI can use for drawing.
+
+# Whiteboard Server
+
+User can interact with the whiteboard server to create whiteboards or load existing whiteboard.
+
+
+# Whiteboard
+
+User can interact with whiteboard to draw things manually or with API.
+
+Via API, user can also retrieve the changes since a certain point in past or all changes.
+
+
+
+
