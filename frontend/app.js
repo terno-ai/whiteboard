@@ -691,6 +691,12 @@ document.addEventListener('keydown', e => {
   }
   if (e.ctrlKey || e.metaKey) {
     if (e.key === 'z') { e.preventDefault(); undo() }
+    if (e.key === 'a') {
+      e.preventDefault()
+      selectTool('select')
+      for (const el of S.elements.values()) if (!el.deleted) S.selected.add(el.element_id)
+      drawSelectionOverlay()
+    }
     if (e.key === '=' || e.key === '+') { e.preventDefault(); const c = cvArea.offsetWidth/2, d = cvArea.offsetHeight/2; doZoom(1.2, c, d) }
     if (e.key === '-')       { e.preventDefault(); const c = cvArea.offsetWidth/2, d = cvArea.offsetHeight/2; doZoom(1/1.2, c, d) }
     if (e.key === '0')       { e.preventDefault(); fitAll() }
