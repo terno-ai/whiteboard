@@ -10,18 +10,24 @@ A collaborative drawing tool for humans and AI agents. Draw with a browser UI, i
 # 1. Install dependencies
 pip install -r requirements.txt
 
-# 2. Start the server
+# 2. Copy and fill in .env
+cp .env.example .env
+
+# 3. Start the server
 uvicorn server.main:app --reload
 
-# 3. Open the browser UI
+# 4. Open the browser UI
 open http://localhost:8000
 ```
 
-For the AI drawing CLI, also set your Anthropic key:
+For the AI drawing CLI:
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...
+# OpenAI (default)
 python -m cli.draw "draw a red house with a blue door"
+
+# Anthropic
+python -m cli.draw --model claude-opus-4-7 "draw a red house with a blue door"
 ```
 
 ---
@@ -32,7 +38,7 @@ python -m cli.draw "draw a red house with a blue door"
 whiteboard_ai/
 ├── server/                  # FastAPI backend
 │   ├── main.py              # App entry point, static file serving
-│   ├── config.py            # Env-var settings
+│   ├── config.py            # Env-var settings (loads .env)
 │   ├── database.py          # SQLite schema & FastAPI dependency
 │   ├── auth.py              # JWT issue / verify
 │   ├── models.py            # Pydantic request / response models
@@ -45,7 +51,7 @@ whiteboard_ai/
 │       ├── whiteboards.py   # CRUD: create, list, get, patch, delete
 │       ├── events.py        # GET/POST events + GET snapshot
 │       └── ws.py            # WebSocket (replay, broadcast, ping/pong)
-├── frontend/                # Browser UI (vanilla HTML/CSS/JS)
+├── frontend/                # Browser UI (vanilla HTML/CSS/JS, no build step)
 │   ├── index.html
 │   ├── style.css
 │   └── app.js
@@ -53,28 +59,39 @@ whiteboard_ai/
 │   └── draw.py
 ├── SPEC.md                  # Full technical specification
 ├── requirements.txt
-└── .env.example
+├── .env.example
+└── .env                     # your local config (not committed)
 ```
 
 ---
 
 ## Configuration
 
-Copy `.env.example` to `.env` and adjust as needed:
+Copy `.env.example` to `.env`:
 
 ```
 SECRET_KEY=change-me-to-a-random-secret
 DATABASE_PATH=whiteboard.db
+
+# AI drawing CLI — set whichever provider(s) you want to use
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+
+# Optional overrides
+# WB_MODEL=gpt-4o
+# WB_URL=http://localhost:8000
+# WB_CLIENT_ID=draw-cli
 ```
 
-| Env var            | Default               | Description                        |
-|--------------------|-----------------------|------------------------------------|
-| `SECRET_KEY`       | dev secret            | JWT signing key — change in prod   |
-| `DATABASE_PATH`    | `whiteboard.db`       | SQLite file path                   |
-| `WB_URL`           | `http://localhost:8000` | Server URL (CLI / browser)       |
-| `WB_CLIENT_ID`     | `draw-cli`            | Client ID for CLI-issued tokens    |
-| `WB_MODEL`         | `claude-opus-4-7`     | Claude model used by the CLI       |
-| `ANTHROPIC_API_KEY`| —                     | Required for the drawing CLI       |
+| Env var             | Default                 | Description                                  |
+|---------------------|-------------------------|----------------------------------------------|
+| `SECRET_KEY`        | dev secret              | JWT signing key — change in prod             |
+| `DATABASE_PATH`     | `whiteboard.db`         | SQLite file path                             |
+| `OPENAI_API_KEY`    | —                       | Required when using OpenAI models            |
+| `ANTHROPIC_API_KEY` | —                       | Required when using Anthropic models         |
+| `WB_MODEL`          | `gpt-4o`                | Default model for the CLI                    |
+| `WB_URL`            | `http://localhost:8000` | Whiteboard server URL (used by the CLI)      |
+| `WB_CLIENT_ID`      | `draw-cli`              | Client ID for CLI-issued tokens              |
 
 ---
 
@@ -84,27 +101,51 @@ Open `http://localhost:8000` after starting the server.
 
 ### Tools
 
-| Key | Tool       |
-|-----|------------|
-| `P` | Pen        |
+| Key | Tool |
+|-----|------|
+| `P` | Pen |
 | `M` | Marker (semi-transparent) |
-| `E` | Eraser     |
-| `R` | Rectangle  |
-| `O` | Ellipse    |
-| `L` | Line       |
-| `A` | Arrow      |
-| `T` | Text       |
+| `E` | Eraser |
+| `R` | Rectangle |
+| `O` | Ellipse |
+| `L` | Line |
+| `A` | Arrow |
+| `T` | Text |
+| `S` | Select — click to select, drag to move, `Delete` to remove |
 | `H` / `Space+drag` | Pan |
-| `S` | Select     |
 
-### Other shortcuts
+### Keyboard shortcuts
 
 | Shortcut | Action |
 |----------|--------|
+| `Ctrl+Z` / `Cmd+Z` | Undo |
+| `Ctrl+Y` / `Cmd+Y` / `Ctrl+Shift+Z` | Redo |
+| `Ctrl+A` / `Cmd+A` | Select all elements |
+| `Delete` / `Backspace` | Delete selected elements |
+| `Shift+click` | Add to selection |
 | Scroll wheel | Zoom in / out |
-| `Ctrl+Z` | Undo last element |
 | `Ctrl+0` | Fit all to screen |
-| `Ctrl+` `+` / `-` | Zoom |
+| `Ctrl+` `+` / `-` | Zoom in / out |
+
+### Select tool
+
+- **Click** an element to select it; selected elements show a dashed blue outline with corner handles.
+- **Shift+click** to add to the current selection.
+- **Drag** a selected element to move it; the move is synced to all connected clients.
+- **`Delete` / `Backspace`** removes all selected elements.
+- **`Ctrl+A`** selects everything on the board.
+
+### Undo / Redo
+
+Undo and redo are infinite and track three action types:
+
+| Action | Undo | Redo |
+|--------|------|------|
+| Draw (pen, shape, text) | Removes the element | Restores it |
+| Delete | Restores deleted elements | Deletes them again |
+| Move | Moves back by the same amount | Moves forward again |
+
+All undo/redo operations are synced to the server so other connected clients see the changes immediately.
 
 ### Board management
 
@@ -114,19 +155,32 @@ Click **New** to create a board or **Open** to load one by ID or slug. The URL h
 
 ## AI Drawing CLI
 
-The CLI sends plain-English prompts to Claude, which generates Python code that calls the whiteboard API. The generated code is executed locally.
+The CLI accepts a plain-English drawing prompt, sends it to an AI model, which generates Python code that calls the whiteboard REST API, and then executes that code locally. Because it uses the same API as the browser, the canvas updates in real time via WebSocket while the CLI runs.
+
+### Provider selection
+
+The provider is inferred automatically from the model name:
+
+| Model name | Provider | Key required |
+|------------|----------|--------------|
+| `gpt-4o`, `o4-mini`, … | OpenAI | `OPENAI_API_KEY` |
+| `claude-opus-4-7`, … | Anthropic | `ANTHROPIC_API_KEY` |
 
 ### Single-shot
 
 ```bash
-# Creates a new board automatically
+# Creates a new board automatically, uses gpt-4o by default
 python -m cli.draw "draw a sunset over the ocean with a sailboat"
 
 # Use an existing board
 python -m cli.draw --board my-board "add a lighthouse on the right"
 
-# Show the generated code before running it
-python -m cli.draw --verbose "draw a star"
+# Use a specific model
+python -m cli.draw --model gpt-4o-mini "draw a star"
+python -m cli.draw --model claude-opus-4-7 "draw a house"
+
+# Print generated code before running
+python -m cli.draw --verbose "draw a mountain"
 ```
 
 ### Interactive REPL
@@ -136,7 +190,7 @@ python -m cli.draw --board my-board
 draw> draw a mountain range with snow
 draw> add a pine forest in the foreground
 draw> put a small cabin near the trees
-draw> :verbose          # toggle code display
+draw> :verbose          # toggle generated code display
 draw> :clear            # wipe the board
 draw> :snapshot         # show current element list
 draw> :url              # print the board URL
@@ -148,17 +202,17 @@ draw> :quit
 ```
 --board  -b   Board ID or slug (creates a new board if omitted)
 --url    -u   Server URL (default: $WB_URL or http://localhost:8000)
---model  -m   Claude model (default: $WB_MODEL or claude-opus-4-7)
+--model  -m   Model name (default: $WB_MODEL or gpt-4o)
 --verbose -v  Print generated code before executing
 ```
 
 ### How it works
 
-1. Fetches the current board snapshot so Claude knows what's already drawn.
-2. Sends the request to `claude-opus-4-7` with adaptive thinking and a cached system prompt describing the full drawing API.
-3. Streams the response; shows "Thinking…" during reasoning, then receives the generated Python code.
-4. `exec()`s the code in a namespace with `requests`, `math`, `uuid`, `json`, `random`, and `colorsys` pre-imported plus `API`, `BOARD_ID`, `TOKEN`, and `HEADERS` pre-defined.
-5. The code posts events to the server. Because it uses the same API as the browser, the UI updates in real time via WebSocket.
+1. Fetches the current board snapshot so the model knows what's already drawn.
+2. Calls the model with a detailed system prompt describing the whiteboard API schemas and coordinate system. The system prompt is prompt-cached (Anthropic) on repeated calls in the same REPL session.
+3. Streams the response; shows a progress indicator while the model generates code.
+4. `exec()`s the generated code in a sandboxed namespace with `requests`, `math`, `uuid`, `json`, `random`, and `colorsys` pre-imported, plus `API`, `BOARD_ID`, `TOKEN`, and `HEADERS` pre-defined.
+5. The generated code posts `element.create` (or other) events to the server. Other clients see the changes instantly via WebSocket.
 
 ---
 
@@ -166,7 +220,7 @@ draw> :quit
 
 Base URL: `http://localhost:8000/api/v1`
 
-All requests (except token issuance) require:
+All requests except token issuance require:
 ```
 Authorization: Bearer <token>
 ```
@@ -185,34 +239,34 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 
 ### Whiteboards
 
-| Method   | Path                      | Description              |
-|----------|---------------------------|--------------------------|
-| `POST`   | `/whiteboards`            | Create a whiteboard      |
-| `GET`    | `/whiteboards`            | List accessible boards   |
-| `GET`    | `/whiteboards/:id`        | Get board (ID or slug)   |
-| `PATCH`  | `/whiteboards/:id`        | Update title / visibility|
-| `DELETE` | `/whiteboards/:id`        | Soft-delete a board      |
+| Method   | Path               | Description               |
+|----------|--------------------|---------------------------|
+| `POST`   | `/whiteboards`     | Create a whiteboard       |
+| `GET`    | `/whiteboards`     | List accessible boards    |
+| `GET`    | `/whiteboards/:id` | Get board (ID or slug)    |
+| `PATCH`  | `/whiteboards/:id` | Update title / visibility |
+| `DELETE` | `/whiteboards/:id` | Soft-delete a board       |
 
 ### Events & Snapshot
 
-| Method | Path                            | Description                           |
-|--------|---------------------------------|---------------------------------------|
-| `GET`  | `/whiteboards/:id/snapshot`     | Current canvas state (all elements)   |
-| `GET`  | `/whiteboards/:id/events`       | Event log with filtering              |
-| `POST` | `/whiteboards/:id/events`       | Append events (draw / modify canvas)  |
+| Method | Path                        | Description                          |
+|--------|-----------------------------|--------------------------------------|
+| `GET`  | `/whiteboards/:id/snapshot` | Current canvas state (all elements)  |
+| `GET`  | `/whiteboards/:id/events`   | Event log with filtering             |
+| `POST` | `/whiteboards/:id/events`   | Append events (draw / modify canvas) |
 
 **Event log query params:**
 
-| Param        | Description                                      |
-|--------------|--------------------------------------------------|
-| `since_seq`  | Return events with `seq > N` (AI agent polling)  |
-| `since`      | Return events with `ts >= ISO timestamp`         |
-| `until_seq`  | Upper bound (inclusive)                          |
-| `until`      | Upper bound timestamp                            |
-| `types`      | Comma-separated event type filter                |
-| `client_id`  | Filter by author                                 |
-| `limit`      | Max results (default 100, max 1000)              |
-| `cursor`     | Opaque pagination cursor from previous response  |
+| Param       | Description                                     |
+|-------------|-------------------------------------------------|
+| `since_seq` | Return events with `seq > N` (AI agent polling) |
+| `since`     | Return events with `ts >= ISO timestamp`        |
+| `until_seq` | Upper bound (inclusive)                         |
+| `until`     | Upper bound timestamp                           |
+| `types`     | Comma-separated event type filter               |
+| `client_id` | Filter by author                                |
+| `limit`     | Max results (default 100, max 1000)             |
+| `cursor`    | Opaque pagination cursor from previous response |
 
 ### WebSocket
 
@@ -226,14 +280,14 @@ WS /whiteboards/:id/ws?token=<jwt>
 ```
 Server replays missed events, then streams live.
 
-**Incoming messages (server → client):**
+**Server → client:**
 ```json
-{ "type": "event",        "event": { "seq":1, "type":"element.create", ... } }
-{ "type": "cursor.move",  "client_id":"...", "x": 120.5, "y": 88.3 }
+{ "type": "event",       "event": { "seq": 1, "type": "element.create", ... } }
+{ "type": "cursor.move", "client_id": "...", "x": 120.5, "y": 88.3 }
 { "type": "ping" }
 ```
 
-**Outgoing messages (client → server):**
+**Client → server:**
 ```json
 { "type": "pong" }
 { "type": "events", "events": [ { "type": "element.create", "payload": {...} } ] }
@@ -286,20 +340,36 @@ Supported `kind` values: `rect`, `ellipse`, `line`, `arrow`.
   "data": {
     "x": 50, "y": 50,
     "content": "Hello World",
-    "size":  18,
-    "color": "#1e1e1e",
-    "font":  "sans-serif",
-    "bold":  false,
-    "italic": false
+    "size":    18,
+    "color":   "#1e1e1e",
+    "font":    "sans-serif",
+    "bold":    false,
+    "italic":  false
   }
 }
 ```
 
 ---
 
+## Event Types
+
+| Type                | Description                                   | Persisted |
+|---------------------|-----------------------------------------------|-----------|
+| `element.create`    | Add a new element                             | Yes       |
+| `element.update`    | Partial patch of an existing element          | Yes       |
+| `element.delete`    | Soft-delete one or more elements              | Yes       |
+| `element.move`      | Translate elements by `dx`, `dy`              | Yes       |
+| `element.reorder`   | Change `z_index` of elements                  | Yes       |
+| `canvas.pan`        | Viewport hint (excluded from snapshot)        | Yes       |
+| `canvas.resize`     | Viewport size hint (excluded from snapshot)   | Yes       |
+| `whiteboard.update` | Metadata change (title, visibility)           | Yes       |
+| `cursor.move`       | Real-time cursor broadcast — WebSocket only   | No        |
+
+---
+
 ## AI Agent Workflow
 
-Any HTTP client can act as an AI agent:
+Any HTTP client can draw programmatically using the same API:
 
 ```python
 import requests
@@ -310,7 +380,7 @@ HDR   = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
 
 # 1. Create or load a board
 wb = requests.post(f"{BASE}/whiteboards",
-                   headers=HDR, json={"title":"Agent Board","visibility":"link-shared"}).json()
+                   headers=HDR, json={"title": "Agent Board", "visibility": "link-shared"}).json()
 board_id = wb["id"]
 
 # 2. Read current state
@@ -325,41 +395,28 @@ requests.post(f"{BASE}/whiteboards/{board_id}/events", headers=HDR, json={"event
             "element_id": "my-circle",
             "type": "shape",
             "z_index": 1,
-            "data": {"kind":"ellipse","x":350,"y":250,"w":100,"h":100,
-                     "color":"#2f9e44","style":{"stroke":"#2f9e44","fill":"#b2f2bb","width":2}}
+            "data": {
+                "kind": "ellipse", "x": 350, "y": 250, "w": 100, "h": 100,
+                "color": "#2f9e44",
+                "style": {"stroke": "#2f9e44", "fill": "#b2f2bb", "width": 2}
+            }
         }
     }
 ]})
 
-# 4. Poll for changes since last known seq
+# 4. Poll for new changes
 changes = requests.get(f"{BASE}/whiteboards/{board_id}/events",
                        headers=HDR, params={"since_seq": last_seq}).json()
 ```
 
 ---
 
-## Event Types
-
-| Type                | Description                                       | Persisted |
-|---------------------|---------------------------------------------------|-----------|
-| `element.create`    | Add a new element                                 | Yes       |
-| `element.update`    | Partial patch of an existing element              | Yes       |
-| `element.delete`    | Soft-delete one or more elements                  | Yes       |
-| `element.move`      | Translate elements by `dx`, `dy`                  | Yes       |
-| `element.reorder`   | Change `z_index` of elements                      | Yes       |
-| `canvas.pan`        | Viewport hint (not included in snapshot)          | Yes       |
-| `canvas.resize`     | Viewport size hint (not included in snapshot)     | Yes       |
-| `whiteboard.update` | Metadata change (title, visibility)               | Yes       |
-| `cursor.move`       | Real-time cursor broadcast — WebSocket only       | No        |
-
----
-
 ## Tech Stack
 
-| Layer    | Technology                        |
-|----------|-----------------------------------|
-| Server   | Python 3.10+, FastAPI, uvicorn    |
-| Storage  | SQLite (WAL mode) via aiosqlite   |
-| Auth     | JWT (PyJWT, HS256)                |
+| Layer    | Technology                              |
+|----------|-----------------------------------------|
+| Server   | Python 3.10+, FastAPI, uvicorn          |
+| Storage  | SQLite (WAL mode) via aiosqlite         |
+| Auth     | JWT (PyJWT, HS256)                      |
 | Frontend | Vanilla HTML / CSS / JS (no build step) |
-| AI CLI   | Anthropic Python SDK, claude-opus-4-7 |
+| AI CLI   | OpenAI SDK + Anthropic SDK              |

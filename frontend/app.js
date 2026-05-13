@@ -25,7 +25,8 @@ const S = {
   drawing: false, panning: false, panStart: null,
   pts: [], shapeStart: null, currentId: null,
   ws: null, wsReady: false,
-  undoStack: [],
+  undoStack: [],   // [{type:'create'|'delete'|'move', ...}]
+  redoStack: [],
   cursorColors: new Map(),
   spaceDown: false,
   // select tool
@@ -74,6 +75,32 @@ async function postEvent(ev) {
   catch (e) { console.error('event post failed', e) }
 }
 
+async function postEvents(evs) {
+  if (!S.boardId || !evs.length) return
+  try { await apiFetch('POST', `/whiteboards/${S.boardId}/events`, { events: evs }) }
+  catch (e) { console.error('postEvents failed', e) }
+}
+
+function snapshotEl(eid) {
+  const el = S.elements.get(eid)
+  if (!el) return null
+  return { ...el, data: JSON.parse(JSON.stringify(el.data)) }
+}
+
+function pushAction(action) {
+  S.undoStack.push(action)
+  S.redoStack = []          // new action invalidates redo history
+}
+
+function applyMoveLocally(element_ids, dx, dy) {
+  for (const eid of element_ids) {
+    const el = S.elements.get(eid); if (!el) continue
+    const d = el.data
+    if (d.points) d.points = d.points.map(([x, y]) => [x + dx, y + dy])
+    else { d.x = (d.x || 0) + dx; d.y = (d.y || 0) + dy }
+  }
+}
+
 // ─── WebSocket ────────────────────────────────────────────────────────────────
 function connectWS(boardId) {
   if (S.ws) { try { S.ws.close() } catch(_){} S.ws = null }
@@ -118,7 +145,19 @@ function applyEvent(ev) {
 
   if (t === 'element.create') {
     const eid = p.element_id; if (!eid) return
-    if (S.elements.has(eid)) { S.elements.get(eid).seq = seq; return }
+    if (S.elements.has(eid)) {
+      const existing = S.elements.get(eid)
+      if (existing.deleted) {
+        // redo-create: restore the element with fresh data
+        existing.deleted = false
+        existing.data = { ...p.data }
+        existing.z_index = p.z_index ?? existing.z_index
+        existing.seq = seq
+      } else {
+        existing.seq = seq
+      }
+      return
+    }
     S.elements.set(eid, {
       element_id: eid, type: p.type || 'stroke',
       created_at: ts, updated_at: ts,
@@ -490,7 +529,9 @@ function onUp(e) {
     if (S.selectDrag && S.selected.size) {
       const { totalDx, totalDy } = S.selectDrag
       if (Math.abs(totalDx) > 0.5 || Math.abs(totalDy) > 0.5) {
-        postEvent({ type: 'element.move', payload: { element_ids: [...S.selected], dx: totalDx, dy: totalDy } })
+        const element_ids = [...S.selected]
+        pushAction({ type: 'move', element_ids, dx: totalDx, dy: totalDy })
+        postEvent({ type: 'element.move', payload: { element_ids, dx: totalDx, dy: totalDy } })
       }
     }
     S.selectDrag = null
@@ -536,7 +577,7 @@ function onUp(e) {
   if (!ev) return
 
   renderAll()
-  S.undoStack.push(eid)
+  pushAction({ type: 'create', snapshot: snapshotEl(eid) })
   postEvent(ev)
 }
 
@@ -572,7 +613,7 @@ function openTextInput(wx, wy) {
     const data = { x: wx, y: wy, content, size: 18, color: S.color, font: 'sans-serif' }
     addLocal(eid, 'text', S.elements.size, data)
     renderAll()
-    S.undoStack.push(eid)
+    pushAction({ type: 'create', snapshot: snapshotEl(eid) })
     postEvent({ type: 'element.create', payload: { element_id: eid, type: 'text', z_index: S.elements.size - 1, data } })
   }
 
@@ -614,13 +655,64 @@ function showRemoteCursor(cid, wx, wy) {
   el._t = setTimeout(() => el.remove(), 6000)
 }
 
-// ─── Undo ─────────────────────────────────────────────────────────────────────
+// ─── Undo / Redo ──────────────────────────────────────────────────────────────
 async function undo() {
   if (!S.undoStack.length || !S.boardId) return
-  const eid = S.undoStack.pop()
-  const el  = S.elements.get(eid)
-  if (el) { el.deleted = true; renderAll() }
-  await postEvent({ type: 'element.delete', payload: { element_id: eid } })
+  const action = S.undoStack.pop()
+  S.redoStack.push(action)
+
+  if (action.type === 'create') {
+    const el = S.elements.get(action.snapshot.element_id)
+    if (el) el.deleted = true
+    renderAll(); drawSelectionOverlay()
+    await postEvent({ type: 'element.delete', payload: { element_id: action.snapshot.element_id } })
+
+  } else if (action.type === 'delete') {
+    for (const snap of action.snapshots) {
+      const el = S.elements.get(snap.element_id)
+      if (el) { el.deleted = false; el.data = JSON.parse(JSON.stringify(snap.data)); el.z_index = snap.z_index }
+      else S.elements.set(snap.element_id, { ...snap, deleted: false, data: JSON.parse(JSON.stringify(snap.data)) })
+    }
+    renderAll()
+    await postEvents(action.snapshots.map(s => ({
+      type: 'element.create',
+      payload: { element_id: s.element_id, type: s.type, z_index: s.z_index, data: s.data },
+    })))
+
+  } else if (action.type === 'move') {
+    applyMoveLocally(action.element_ids, -action.dx, -action.dy)
+    renderAll(); drawSelectionOverlay()
+    await postEvent({ type: 'element.move', payload: { element_ids: action.element_ids, dx: -action.dx, dy: -action.dy } })
+  }
+}
+
+async function redo() {
+  if (!S.redoStack.length || !S.boardId) return
+  const action = S.redoStack.pop()
+  S.undoStack.push(action)
+
+  if (action.type === 'create') {
+    const el = S.elements.get(action.snapshot.element_id)
+    if (el) { el.deleted = false; el.data = JSON.parse(JSON.stringify(action.snapshot.data)) }
+    renderAll()
+    await postEvent({ type: 'element.create', payload: { element_id: action.snapshot.element_id, type: action.snapshot.type, z_index: action.snapshot.z_index, data: action.snapshot.data } })
+
+  } else if (action.type === 'delete') {
+    for (const snap of action.snapshots) {
+      const el = S.elements.get(snap.element_id)
+      if (el) el.deleted = true
+    }
+    renderAll(); drawSelectionOverlay()
+    await postEvents(action.snapshots.map(s => ({
+      type: 'element.delete',
+      payload: { element_id: s.element_id },
+    })))
+
+  } else if (action.type === 'move') {
+    applyMoveLocally(action.element_ids, action.dx, action.dy)
+    renderAll(); drawSelectionOverlay()
+    await postEvent({ type: 'element.move', payload: { element_ids: action.element_ids, dx: action.dx, dy: action.dy } })
+  }
 }
 
 // ─── Board management ─────────────────────────────────────────────────────────
@@ -629,7 +721,7 @@ async function loadBoard(idOrSlug) {
   try {
     const wb = await apiFetch('GET', `/whiteboards/${idOrSlug}`)
     S.boardId = wb.id; S.boardTitle = wb.title
-    S.lastSeq = 0; S.elements.clear(); S.undoStack = []; S.selected.clear()
+    S.lastSeq = 0; S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear()
 
     const snap = await apiFetch('GET', `/whiteboards/${wb.id}/snapshot`)
     for (const el of snap.elements) S.elements.set(el.element_id, el)
@@ -683,14 +775,17 @@ document.addEventListener('keydown', e => {
   if ((e.key === 'Delete' || e.key === 'Backspace') && S.tool === 'select' && S.selected.size) {
     e.preventDefault()
     const toDelete = [...S.selected]
+    const snapshots = toDelete.map(snapshotEl).filter(Boolean)
     toDelete.forEach(eid => { const el = S.elements.get(eid); if (el) el.deleted = true })
+    pushAction({ type: 'delete', snapshots })
     postEvent({ type: 'element.delete', payload: { element_ids: toDelete } })
-    S.undoStack = S.undoStack.filter(id => !toDelete.includes(id))
     S.selected.clear(); renderAll(); clearOver()
     return
   }
   if (e.ctrlKey || e.metaKey) {
-    if (e.key === 'z') { e.preventDefault(); undo() }
+    if (e.key === 'z' && !e.shiftKey) { e.preventDefault(); undo() }
+    if (e.key === 'z' &&  e.shiftKey) { e.preventDefault(); redo() }
+    if (e.key === 'y')                { e.preventDefault(); redo() }
     if (e.key === 'a') {
       e.preventDefault()
       selectTool('select')
@@ -779,6 +874,7 @@ async function init() {
   $('btn-zoom-out').addEventListener('click', () => doZoom(1/1.2, cvArea.offsetWidth/2, cvArea.offsetHeight/2))
   $('btn-fit').addEventListener('click', fitAll)
   $('btn-undo').addEventListener('click', undo)
+  $('btn-redo').addEventListener('click', redo)
 
   // Board mgmt
   $('btn-new').addEventListener('click', openModal)
