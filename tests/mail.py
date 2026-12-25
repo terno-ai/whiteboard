@@ -1,4 +1,4 @@
-import os, socket, threading, email, email.policy, time, json, sqlite3, requests
+import os, socket, threading, email, email.policy, time, json, requests
 SINK=[]; srv=socket.socket(); srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); srv.bind(("127.0.0.1",0)); srv.listen(); SMTP_PORT=srv.getsockname()[1]
 def handle(conn):
     f=conn.makefile("rb"); w=lambda s: conn.sendall((s+"\r\n").encode())
@@ -28,19 +28,19 @@ def serve():
 threading.Thread(target=serve,daemon=True).start()
 os.environ.update(MAIL_BACKEND="smtp",SMTP_HOST="127.0.0.1",SMTP_PORT=str(SMTP_PORT),SMTP_SECURITY="none",MAIL_FROM="Drawl <noreply@drawl.test>",PUBLIC_URL="https://drawl.test")
 import harness as cdp
-cdp.use_port(55694)
+cdp.use_port(25694)
 P=[0,0]
 def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if c else str(i)[:600],flush=True)
-R="http://127.0.0.1:55694"; B=R+"/api/v1"
+R="http://127.0.0.1:25694"; B=R+"/api/v1"
 def hdr(u): return {"Authorization":"Bearer "+cdp.login_token(R,u)}
 def waitmail(n,secs=8):
     end=time.time()+secs
     while time.time()<end and len(SINK)<n: time.sleep(.05)
     return len(SINK)
 async def t(c):
-    con=sqlite3.connect(cdp.CTL["db"]); ids=dict(con.execute("select username,id from users"))
-    for u,mail_ in (("other","other@example.com"),("aaa","aaa-old@example.com")): con.execute("insert into identities values ('https://accounts.google.com',?,?,?,'2026-01-01')",(u+"-sub",ids[u],mail_))
-    con.execute("insert into identities values ('https://sso.example',?,?,?,'2026-06-01')",("aaa-sub2",ids["aaa"],"aaa@example.com")); con.commit(); con.close()
+    ids=dict(cdp.sql("select username,id from users"))
+    for u,mail_ in (("other","other@example.com"),("aaa","aaa-old@example.com")): cdp.sql("insert into identities values ('https://accounts.google.com',%s,%s,%s,'2026-01-01')",u+"-sub",ids[u],mail_)
+    cdp.sql("insert into identities values ('https://sso.example',%s,%s,%s,'2026-06-01')","aaa-sub2",ids["aaa"],"aaa@example.com")
     H={u:hdr(u) for u in ("tester","owner","other","aaa")}
     mk=lambda title,u="tester": requests.post(B+"/whiteboards",headers=H[u],json={"title":title}).json()
     put=lambda b,user,role="editor",u="tester": requests.put(f"{B}/whiteboards/{b}/members",headers=H[u],json={"user":user,"role":role})
